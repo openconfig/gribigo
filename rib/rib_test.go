@@ -3974,6 +3974,7 @@ func TestGetRIB(t *testing.T) {
 						},
 					},
 				},
+				FibStatus: spb.AFTEntry_PROGRAMMED,
 			}},
 		}},
 	}, {
@@ -4006,6 +4007,7 @@ func TestGetRIB(t *testing.T) {
 						},
 					},
 				},
+				FibStatus: spb.AFTEntry_PROGRAMMED,
 			}},
 		}},
 	}, {
@@ -4034,6 +4036,7 @@ func TestGetRIB(t *testing.T) {
 						},
 					},
 				},
+				FibStatus: spb.AFTEntry_PROGRAMMED,
 			}},
 		}},
 	}, {
@@ -4064,6 +4067,7 @@ func TestGetRIB(t *testing.T) {
 						},
 					},
 				},
+				FibStatus: spb.AFTEntry_PROGRAMMED,
 			}},
 		}},
 	}, {
@@ -4094,6 +4098,7 @@ func TestGetRIB(t *testing.T) {
 						},
 					},
 				},
+				FibStatus: spb.AFTEntry_PROGRAMMED,
 			}},
 		}},
 	}, {
@@ -4113,6 +4118,7 @@ func TestGetRIB(t *testing.T) {
 						},
 					},
 				},
+				FibStatus: spb.AFTEntry_PROGRAMMED,
 			}},
 		}},
 	}, {
@@ -4134,6 +4140,7 @@ func TestGetRIB(t *testing.T) {
 						},
 					},
 				},
+				FibStatus: spb.AFTEntry_PROGRAMMED,
 			}},
 		}},
 	}, {
@@ -4158,6 +4165,7 @@ func TestGetRIB(t *testing.T) {
 						},
 					},
 				},
+				FibStatus: spb.AFTEntry_PROGRAMMED,
 			}},
 		}},
 	}, {
@@ -4177,6 +4185,7 @@ func TestGetRIB(t *testing.T) {
 						},
 					},
 				},
+				FibStatus: spb.AFTEntry_PROGRAMMED,
 			}},
 		}},
 	}, {
@@ -4196,6 +4205,7 @@ func TestGetRIB(t *testing.T) {
 						},
 					},
 				},
+				FibStatus: spb.AFTEntry_PROGRAMMED,
 			}},
 		}},
 	}, {
@@ -4217,6 +4227,7 @@ func TestGetRIB(t *testing.T) {
 						},
 					},
 				},
+				FibStatus: spb.AFTEntry_PROGRAMMED,
 			}},
 		}},
 	}, {
@@ -4271,6 +4282,7 @@ func TestGetRIB(t *testing.T) {
 						},
 					},
 				},
+				FibStatus: spb.AFTEntry_PROGRAMMED,
 			}},
 		}},
 	}}

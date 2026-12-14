@@ -2052,6 +2052,7 @@ func TestDoGet(t *testing.T) {
 						Ipv4Entry: &aftpb.Afts_Ipv4Entry{},
 					},
 				},
+				FibStatus: spb.AFTEntry_PROGRAMMED,
 			}},
 		}, {
 			Entry: []*spb.AFTEntry{{
@@ -2062,6 +2063,7 @@ func TestDoGet(t *testing.T) {
 						Ipv4Entry: &aftpb.Afts_Ipv4Entry{},
 					},
 				},
+				FibStatus: spb.AFTEntry_PROGRAMMED,
 			}},
 		}, {
 			Entry: []*spb.AFTEntry{{
@@ -2072,6 +2074,7 @@ func TestDoGet(t *testing.T) {
 						Ipv4Entry: &aftpb.Afts_Ipv4Entry{},
 					},
 				},
+				FibStatus: spb.AFTEntry_PROGRAMMED,
 			}},
 		}},
 	}, {
@@ -2092,6 +2095,7 @@ func TestDoGet(t *testing.T) {
 						NextHopGroup: &aftpb.Afts_NextHopGroup{},
 					},
 				},
+				FibStatus: spb.AFTEntry_PROGRAMMED,
 			}},
 		}, {
 			Entry: []*spb.AFTEntry{{
@@ -2106,6 +2110,7 @@ func TestDoGet(t *testing.T) {
 						},
 					},
 				},
+				FibStatus: spb.AFTEntry_PROGRAMMED,
 			}},
 		}, {
 			Entry: []*spb.AFTEntry{{
@@ -2116,6 +2121,7 @@ func TestDoGet(t *testing.T) {
 						Ipv4Entry: &aftpb.Afts_Ipv4Entry{},
 					},
 				},
+				FibStatus: spb.AFTEntry_PROGRAMMED,
 			}},
 		}, {
 			Entry: []*spb.AFTEntry{{
@@ -2128,6 +2134,7 @@ func TestDoGet(t *testing.T) {
 						},
 					},
 				},
+				FibStatus: spb.AFTEntry_PROGRAMMED,
 			}},
 		}, {
 			Entry: []*spb.AFTEntry{{
@@ -2140,6 +2147,7 @@ func TestDoGet(t *testing.T) {
 						LabelEntry: &aftpb.Afts_LabelEntry{},
 					},
 				},
+				FibStatus: spb.AFTEntry_PROGRAMMED,
 			}},
 		}},
 	}, {
@@ -2169,6 +2177,7 @@ func TestDoGet(t *testing.T) {
 						Ipv4Entry: &aftpb.Afts_Ipv4Entry{},
 					},
 				},
+				FibStatus: spb.AFTEntry_PROGRAMMED,
 			}},
 		}},
 	}}

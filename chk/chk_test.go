@@ -523,6 +523,116 @@ func TestGetResponseHasEntries(t *testing.T) {
 			fluent.IPv4Entry(),
 		},
 		expectFatalMsg: `got nil network instance`,
+	}, {
+		desc: "found IPv6 entry in default",
+		inGetRes: &spb.GetResponse{
+			Entry: []*spb.AFTEntry{{
+				NetworkInstance: "default",
+				Entry: &spb.AFTEntry_Ipv6{
+					Ipv6: &aftpb.Afts_Ipv6EntryKey{
+						Prefix: "2001:db8::/32",
+					},
+				},
+			}},
+		},
+		inWants: []fluent.GRIBIEntry{
+			fluent.IPv6Entry().WithNetworkInstance("default").WithPrefix("2001:db8::/32"),
+		},
+	}, {
+		desc: "missing IPv6 entry in default",
+		inGetRes: &spb.GetResponse{
+			Entry: []*spb.AFTEntry{{
+				NetworkInstance: "default",
+				Entry: &spb.AFTEntry_Ipv6{
+					Ipv6: &aftpb.Afts_Ipv6EntryKey{
+						Prefix: "2001:db8::/32",
+					},
+				},
+			}},
+		},
+		inWants: []fluent.GRIBIEntry{
+			fluent.IPv6Entry().WithNetworkInstance("default").WithPrefix("2001:db9::/32"),
+		},
+		expectFatalMsg: `did not find ipv6: prefix:"2001:db9::/32"`,
+	}, {
+		desc: "FIB status matches PROGRAMMED for all entry types",
+		inGetRes: &spb.GetResponse{
+			Entry: []*spb.AFTEntry{{
+				NetworkInstance: "default",
+				Entry: &spb.AFTEntry_Ipv4{
+					Ipv4: &aftpb.Afts_Ipv4EntryKey{Prefix: "1.1.1.1/32"},
+				},
+				FibStatus: spb.AFTEntry_PROGRAMMED,
+			}, {
+				NetworkInstance: "default",
+				Entry: &spb.AFTEntry_Ipv6{
+					Ipv6: &aftpb.Afts_Ipv6EntryKey{Prefix: "2001:db8::/32"},
+				},
+				FibStatus: spb.AFTEntry_PROGRAMMED,
+			}, {
+				NetworkInstance: "default",
+				Entry: &spb.AFTEntry_NextHopGroup{
+					NextHopGroup: &aftpb.Afts_NextHopGroupKey{Id: 42},
+				},
+				FibStatus: spb.AFTEntry_PROGRAMMED,
+			}, {
+				NetworkInstance: "default",
+				Entry: &spb.AFTEntry_NextHop{
+					NextHop: &aftpb.Afts_NextHopKey{Index: 1},
+				},
+				FibStatus: spb.AFTEntry_PROGRAMMED,
+			}},
+		},
+		inWants: []fluent.GRIBIEntry{
+			fluent.IPv4Entry().WithNetworkInstance("default").WithPrefix("1.1.1.1/32").WithProgrammedStatus(fluent.InstalledInFIB),
+			fluent.IPv6Entry().WithNetworkInstance("default").WithPrefix("2001:db8::/32").WithProgrammedStatus(fluent.InstalledInFIB),
+			fluent.NextHopGroupEntry().WithNetworkInstance("default").WithID(42).WithProgrammedStatus(fluent.InstalledInFIB),
+			fluent.NextHopEntry().WithNetworkInstance("default").WithIndex(1).WithProgrammedStatus(fluent.InstalledInFIB),
+		},
+	}, {
+		desc: "FIB status check skipped when InstalledInRIB",
+		inGetRes: &spb.GetResponse{
+			Entry: []*spb.AFTEntry{{
+				NetworkInstance: "default",
+				Entry: &spb.AFTEntry_Ipv4{
+					Ipv4: &aftpb.Afts_Ipv4EntryKey{Prefix: "1.1.1.1/32"},
+				},
+				FibStatus: spb.AFTEntry_UNAVAILABLE,
+			}},
+		},
+		inWants: []fluent.GRIBIEntry{
+			fluent.IPv4Entry().WithNetworkInstance("default").WithPrefix("1.1.1.1/32").WithProgrammedStatus(fluent.InstalledInRIB),
+		},
+	}, {
+		desc: "FIB status mismatch on IPv4 entry",
+		inGetRes: &spb.GetResponse{
+			Entry: []*spb.AFTEntry{{
+				NetworkInstance: "default",
+				Entry: &spb.AFTEntry_Ipv4{
+					Ipv4: &aftpb.Afts_Ipv4EntryKey{Prefix: "1.1.1.1/32"},
+				},
+				FibStatus: spb.AFTEntry_UNAVAILABLE,
+			}},
+		},
+		inWants: []fluent.GRIBIEntry{
+			fluent.IPv4Entry().WithNetworkInstance("default").WithPrefix("1.1.1.1/32").WithProgrammedStatus(fluent.InstalledInFIB),
+		},
+		expectFatalMsg: `FIB status mismatch: PROGRAMMED, got: UNAVAILABLE`,
+	}, {
+		desc: "FIB status mismatch on IPv6 entry",
+		inGetRes: &spb.GetResponse{
+			Entry: []*spb.AFTEntry{{
+				NetworkInstance: "default",
+				Entry: &spb.AFTEntry_Ipv6{
+					Ipv6: &aftpb.Afts_Ipv6EntryKey{Prefix: "2001:db8::/32"},
+				},
+				FibStatus: spb.AFTEntry_NOT_PROGRAMMED,
+			}},
+		},
+		inWants: []fluent.GRIBIEntry{
+			fluent.IPv6Entry().WithNetworkInstance("default").WithPrefix("2001:db8::/32").WithProgrammedStatus(fluent.InstalledInFIB),
+		},
+		expectFatalMsg: `FIB status mismatch: PROGRAMMED, got: NOT_PROGRAMMED`,
 	}}
 
 	for _, tt := range tests {

@@ -2311,6 +2311,7 @@ func (r *RIBHolder) GetRIB(filter map[spb.AFTType]bool, msgCh chan *spb.GetRespo
 						Entry: &spb.AFTEntry_Ipv4{
 							Ipv4: p,
 						},
+						FibStatus: spb.AFTEntry_PROGRAMMED,
 					}},
 				}
 			}
@@ -2333,6 +2334,7 @@ func (r *RIBHolder) GetRIB(filter map[spb.AFTType]bool, msgCh chan *spb.GetRespo
 						Entry: &spb.AFTEntry_Ipv6{
 							Ipv6: p,
 						},
+						FibStatus: spb.AFTEntry_PROGRAMMED,
 					}},
 				}
 			}
@@ -2355,6 +2357,7 @@ func (r *RIBHolder) GetRIB(filter map[spb.AFTType]bool, msgCh chan *spb.GetRespo
 						Entry: &spb.AFTEntry_Mpls{
 							Mpls: p,
 						},
+						FibStatus: spb.AFTEntry_PROGRAMMED,
 					}},
 				}
 			}
@@ -2377,6 +2380,7 @@ func (r *RIBHolder) GetRIB(filter map[spb.AFTType]bool, msgCh chan *spb.GetRespo
 						Entry: &spb.AFTEntry_NextHopGroup{
 							NextHopGroup: p,
 						},
+						FibStatus: spb.AFTEntry_PROGRAMMED,
 					}},
 				}
 			}
@@ -2399,6 +2403,7 @@ func (r *RIBHolder) GetRIB(filter map[spb.AFTType]bool, msgCh chan *spb.GetRespo
 						Entry: &spb.AFTEntry_NextHop{
 							NextHop: p,
 						},
+						FibStatus: spb.AFTEntry_PROGRAMMED,
 					}},
 				}
 			}

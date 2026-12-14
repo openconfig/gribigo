@@ -1092,6 +1092,7 @@ func TestGet(t *testing.T) {
 						Ipv4Entry: &aftpb.Afts_Ipv4Entry{},
 					},
 				},
+				FibStatus: spb.AFTEntry_PROGRAMMED,
 			}},
 		},
 	}, {
@@ -1120,6 +1121,7 @@ func TestGet(t *testing.T) {
 						Ipv6Entry: &aftpb.Afts_Ipv6Entry{},
 					},
 				},
+				FibStatus: spb.AFTEntry_PROGRAMMED,
 			}},
 		},
 	}, {
@@ -1152,6 +1154,7 @@ func TestGet(t *testing.T) {
 						LabelEntry: &aftpb.Afts_LabelEntry{},
 					},
 				},
+				FibStatus: spb.AFTEntry_PROGRAMMED,
 			}},
 		},
 	}, {
@@ -1188,6 +1191,7 @@ func TestGet(t *testing.T) {
 						Ipv4Entry: &aftpb.Afts_Ipv4Entry{},
 					},
 				},
+				FibStatus: spb.AFTEntry_PROGRAMMED,
 			}, {
 				NetworkInstance: server.DefaultNetworkInstanceName,
 				Entry: &spb.AFTEntry_Ipv4{
@@ -1196,6 +1200,7 @@ func TestGet(t *testing.T) {
 						Ipv4Entry: &aftpb.Afts_Ipv4Entry{},
 					},
 				},
+				FibStatus: spb.AFTEntry_PROGRAMMED,
 			}},
 		},
 	}, {
@@ -1233,6 +1238,7 @@ func TestGet(t *testing.T) {
 						Ipv4Entry: &aftpb.Afts_Ipv4Entry{},
 					},
 				},
+				FibStatus: spb.AFTEntry_PROGRAMMED,
 			}},
 		},
 	}, {
@@ -1261,6 +1267,7 @@ func TestGet(t *testing.T) {
 						Ipv4Entry: &aftpb.Afts_Ipv4Entry{},
 					},
 				},
+				FibStatus: spb.AFTEntry_PROGRAMMED,
 			}},
 		},
 	}, {
@@ -1297,6 +1304,7 @@ func TestGet(t *testing.T) {
 						Ipv4Entry: &aftpb.Afts_Ipv4Entry{},
 					},
 				},
+				FibStatus: spb.AFTEntry_PROGRAMMED,
 			}, {
 				NetworkInstance: "VRF-42",
 				Entry: &spb.AFTEntry_Ipv4{
@@ -1305,6 +1313,7 @@ func TestGet(t *testing.T) {
 						Ipv4Entry: &aftpb.Afts_Ipv4Entry{},
 					},
 				},
+				FibStatus: spb.AFTEntry_PROGRAMMED,
 			}},
 		},
 	}, {
@@ -1361,6 +1370,7 @@ func TestGet(t *testing.T) {
 						Ipv4Entry: &aftpb.Afts_Ipv4Entry{},
 					},
 				},
+				FibStatus: spb.AFTEntry_PROGRAMMED,
 			}, {
 				NetworkInstance: server.DefaultNetworkInstanceName,
 				Entry: &spb.AFTEntry_Ipv4{
@@ -1369,6 +1379,7 @@ func TestGet(t *testing.T) {
 						Ipv4Entry: &aftpb.Afts_Ipv4Entry{},
 					},
 				},
+				FibStatus: spb.AFTEntry_PROGRAMMED,
 			}},
 		},
 	}}

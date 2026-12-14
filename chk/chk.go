@@ -321,6 +321,7 @@ func GetResponseHasEntries(t testing.TB, getres *spb.GetResponse, wants ...fluen
 
 	type cache struct {
 		ipv4 map[string]*spb.AFTEntry
+		ipv6 map[string]*spb.AFTEntry
 		nhg  map[uint64]*spb.AFTEntry
 		nh   map[uint64]*spb.AFTEntry
 	}
@@ -331,6 +332,7 @@ func GetResponseHasEntries(t testing.TB, getres *spb.GetResponse, wants ...fluen
 		if _, ok := netinsts[r.NetworkInstance]; !ok {
 			netinsts[r.NetworkInstance] = &cache{
 				ipv4: make(map[string]*spb.AFTEntry),
+				ipv6: make(map[string]*spb.AFTEntry),
 				nhg:  make(map[uint64]*spb.AFTEntry),
 				nh:   make(map[uint64]*spb.AFTEntry),
 			}
@@ -349,6 +351,10 @@ func GetResponseHasEntries(t testing.TB, getres *spb.GetResponse, wants ...fluen
 		case *spb.AFTEntry_Ipv4:
 			if pfx := v.Ipv4.GetPrefix(); pfx != "" {
 				ni.ipv4[pfx] = r
+			}
+		case *spb.AFTEntry_Ipv6:
+			if pfx := v.Ipv6.GetPrefix(); pfx != "" {
+				ni.ipv6[pfx] = r
 			}
 		}
 	}
@@ -374,17 +380,38 @@ func GetResponseHasEntries(t testing.TB, getres *spb.GetResponse, wants ...fluen
 
 		switch v := wantProto.Entry.(type) {
 		case *spb.AFTEntry_NextHopGroup:
-			if _, ok := ni.nhg[v.NextHopGroup.GetId()]; !ok {
+			nhg, ok := ni.nhg[v.NextHopGroup.GetId()]
+			if !ok {
 				t.Fatalf("did not find entry, did not find nexthop group: %s, got:\n%s", v.NextHopGroup, getres)
 			}
+			programmedStatusMatch(t, nhg, wantProto)
 		case *spb.AFTEntry_NextHop:
-			if _, ok := ni.nh[v.NextHop.GetIndex()]; !ok {
+			nh, ok := ni.nh[v.NextHop.GetIndex()]
+			if !ok {
 				t.Fatalf("did not find entry, did not find nexthop: %s, got:\n%s", v.NextHop, getres)
 			}
+			programmedStatusMatch(t, nh, wantProto)
 		case *spb.AFTEntry_Ipv4:
-			if _, ok := ni.ipv4[v.Ipv4.GetPrefix()]; !ok {
+			ipv4, ok := ni.ipv4[v.Ipv4.GetPrefix()]
+			if !ok {
 				t.Fatalf("did not find entry, did not find ipv4: %s, got: %s\n", v.Ipv4, getres)
 			}
+			programmedStatusMatch(t, ipv4, wantProto)
+		case *spb.AFTEntry_Ipv6:
+			ipv6, ok := ni.ipv6[v.Ipv6.GetPrefix()]
+			if !ok {
+				t.Fatalf("did not find entry, did not find ipv6: %s, got: %s\n", v.Ipv6, getres)
+			}
+			programmedStatusMatch(t, ipv6, wantProto)
 		}
+	}
+}
+
+// programmedStatusMatch checks if the response's AFT entry FIB status matches the expected status.
+// It skips the check if the expected status is UNAVAILABLE (default value).
+func programmedStatusMatch(t testing.TB, resp *spb.AFTEntry, want *spb.AFTEntry) {
+	t.Helper()
+	if want.GetFibStatus() != spb.AFTEntry_UNAVAILABLE && resp.GetFibStatus() != want.GetFibStatus() {
+		t.Fatalf("FIB status mismatch: %s, got: %s\n", want.GetFibStatus(), resp.GetFibStatus())
 	}
 }

@@ -278,20 +278,20 @@ func New(opt ...ServerOpt) (*Server, error) {
 		masterRIB: rib.New(DefaultNetworkInstanceName, ribOpt...),
 	}
 
-	if v := hasPostChangeRIBHook(opt); v != nil {
-		s.masterRIB.SetPostChangeHook(v.fn)
-	}
-
-	if v := hasResolvedEntryHook(opt); v != nil {
-		s.masterRIB.SetResolvedEntryHook(v.fn)
-	}
-
 	if vrfs := hasWithVRFs(opt); vrfs != nil {
 		for _, n := range vrfs {
 			if err := s.masterRIB.AddNetworkInstance(n); err != nil {
 				return nil, fmt.Errorf("cannot create network instance %s, %v", n, err)
 			}
 		}
+	}
+
+	if v := hasPostChangeRIBHook(opt); v != nil {
+		s.masterRIB.SetPostChangeHook(v.fn)
+	}
+
+	if v := hasResolvedEntryHook(opt); v != nil {
+		s.masterRIB.SetResolvedEntryHook(v.fn)
 	}
 
 	// Ensure that we embed an unimplemented initialised server.
@@ -664,24 +664,23 @@ func isNewMaster(cand, exist *spb.Uint128) (bool, bool, error) {
 	if exist == nil {
 		return true, false, nil
 	}
-	if cand.High > exist.High {
+	candID := uint128.New(cand.Low, cand.High)
+	existID := uint128.New(exist.Low, exist.High)
+	switch cmp := candID.Cmp(existID); {
+	case cmp > 0:
 		return true, false, nil
-	}
-	if cand.Low > exist.Low {
-		return true, false, nil
-	}
-
-	// Per comments in gribi.proto - if the two values are equal, then we accept the new
-	// candidate as the master, this allows for reconnections.
-	if cand.High == exist.High && cand.Low == exist.Low {
+	case cmp == 0:
+		// Per comments in gribi.proto - if the two values are equal, then we accept the new
+		// candidate as the master, this allows for reconnections.
 		return true, true, nil
+	default:
+		// TODO(robjs): currently this is not specified in the spec, since this is the
+		// election ID going backwards, but it seems like we could not return an error here
+		// since it might just be a stale client telling us that they think that they're the
+		// master. However, we could return an error just to say "hey, you're somehow out of sync
+		// with the master election system".
+		return false, false, nil
 	}
-	// TODO(robjs): currently this is not specified in the spec, since this is the
-	// election ID going backwards, but it seems like we could not return an error here
-	// since it might just be a stale client telling us that they think that they're the
-	// master. However, we could return an error just to say "hey, you're somehow out of sync
-	// with the master election system".
-	return false, false, nil
 }
 
 // getClientState returns the client state for the client with the specified id, along with
@@ -746,8 +745,8 @@ func (s *Server) runElection(id string, elecID *spb.Uint128) (*spb.ModifyRespons
 		return nil, status.Newf(codes.Internal, "cannot store election ID %s for client %s", elecID, id).Err()
 	}
 
-	s.elecMu.RLock()
-	defer s.elecMu.RUnlock()
+	s.elecMu.Lock()
+	defer s.elecMu.Unlock()
 	nm, _, err := isNewMaster(elecID, s.curElecID)
 	if err != nil {
 		return nil, err

@@ -1820,6 +1820,259 @@ func TestHooks(t *testing.T) {
 	}
 }
 
+func TestSetPostChangeHookNewNetworkInstance(t *testing.T) {
+	tests := []struct {
+		desc       string
+		inPreVRFs  []string
+		inPostVRFs []string
+		inClear    bool
+		inWriteNIs []string
+		wantNIs    []string
+	}{{
+		desc:       "hook set before AddNetworkInstance applies to new VRF",
+		inPostVRFs: []string{"VRF-1"},
+		inWriteNIs: []string{"DEFAULT", "VRF-1"},
+		wantNIs:    []string{"DEFAULT", "VRF-1"},
+	}, {
+		desc:       "hook applies to existing and subsequently added VRFs",
+		inPreVRFs:  []string{"VRF-1"},
+		inPostVRFs: []string{"VRF-2"},
+		inWriteNIs: []string{"DEFAULT", "VRF-1", "VRF-2"},
+		wantNIs:    []string{"DEFAULT", "VRF-1", "VRF-2"},
+	}, {
+		desc:       "clearing hook disables it for existing and new VRFs",
+		inPreVRFs:  []string{"VRF-1"},
+		inPostVRFs: []string{"VRF-2"},
+		inClear:    true,
+		inWriteNIs: []string{"DEFAULT", "VRF-1", "VRF-2"},
+	}}
+
+	for _, tt := range tests {
+		t.Run(tt.desc, func(t *testing.T) {
+			r := New("DEFAULT")
+			for _, ni := range tt.inPreVRFs {
+				if err := r.AddNetworkInstance(ni); err != nil {
+					t.Fatalf("AddNetworkInstance(%s): got unexpected error: %v", ni, err)
+				}
+			}
+
+			var got []string
+			r.SetPostChangeHook(func(_ constants.OpType, _ int64, ni string, _ ygot.ValidatedGoStruct) {
+				got = append(got, ni)
+			})
+			if tt.inClear {
+				r.SetPostChangeHook(nil)
+			}
+
+			for _, ni := range tt.inPostVRFs {
+				if err := r.AddNetworkInstance(ni); err != nil {
+					t.Fatalf("AddNetworkInstance(%s): got unexpected error: %v", ni, err)
+				}
+			}
+
+			for i, ni := range tt.inWriteNIs {
+				niR, ok := r.NetworkInstanceRIB(ni)
+				if !ok {
+					t.Fatalf("NetworkInstanceRIB(%s): network instance not found", ni)
+				}
+				if _, _, err := niR.AddNextHop(&aftpb.Afts_NextHopKey{
+					Index:   uint64(i + 1),
+					NextHop: &aftpb.Afts_NextHop{},
+				}, false); err != nil {
+					t.Fatalf("AddNextHop(%s): got unexpected error: %v", ni, err)
+				}
+			}
+
+			if diff := cmp.Diff(got, tt.wantNIs); diff != "" {
+				t.Fatalf("SetPostChangeHook: did not get expected network instances, diff(-got,+want):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestSetPostChangeHookConcurrentAddNetworkInstance(t *testing.T) {
+	const numVRFs = 16
+	r := New("DEFAULT")
+
+	var (
+		mu  sync.Mutex
+		got []string
+	)
+	hook := func(_ constants.OpType, _ int64, ni string, _ ygot.ValidatedGoStruct) {
+		mu.Lock()
+		defer mu.Unlock()
+		got = append(got, ni)
+	}
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < numVRFs; i++ {
+		ni := fmt.Sprintf("VRF-%02d", i)
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			if err := r.AddNetworkInstance(ni); err != nil {
+				t.Errorf("AddNetworkInstance(%s): got unexpected error: %v", ni, err)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			r.SetPostChangeHook(hook)
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	want := []string{"DEFAULT"}
+	for i := 0; i < numVRFs; i++ {
+		want = append(want, fmt.Sprintf("VRF-%02d", i))
+	}
+	for i, ni := range want {
+		niR, ok := r.NetworkInstanceRIB(ni)
+		if !ok {
+			t.Fatalf("NetworkInstanceRIB(%s): network instance not found", ni)
+		}
+		if _, _, err := niR.AddNextHop(&aftpb.Afts_NextHopKey{
+			Index:   uint64(i + 1),
+			NextHop: &aftpb.Afts_NextHop{},
+		}, false); err != nil {
+			t.Fatalf("AddNextHop(%s): got unexpected error: %v", ni, err)
+		}
+	}
+
+	if diff := cmp.Diff(got, want); diff != "" {
+		t.Fatalf("SetPostChangeHook: did not get expected network instances, diff(-got,+want):\n%s", diff)
+	}
+}
+
+func TestSetPostChangeHookConcurrentMutations(t *testing.T) {
+	r := New("DEFAULT")
+	if err := r.AddNetworkInstance("VRF-1"); err != nil {
+		t.Fatalf("AddNetworkInstance(VRF-1): got unexpected error: %v", err)
+	}
+	defRIB, ok := r.NetworkInstanceRIB("DEFAULT")
+	if !ok {
+		t.Fatal("NetworkInstanceRIB(DEFAULT): network instance not found")
+	}
+	vrfRIB, ok := r.NetworkInstanceRIB("VRF-1")
+	if !ok {
+		t.Fatal("NetworkInstanceRIB(VRF-1): network instance not found")
+	}
+
+	var (
+		mu    sync.Mutex
+		calls int
+	)
+	hook := func(_ constants.OpType, _ int64, _ string, _ ygot.ValidatedGoStruct) {
+		mu.Lock()
+		defer mu.Unlock()
+		calls++
+	}
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if i%2 == 0 {
+				r.SetPostChangeHook(hook)
+			} else {
+				r.SetPostChangeHook(nil)
+			}
+		}
+	}()
+	defer func() {
+		close(stop)
+		wg.Wait()
+	}()
+
+	nh := &aftpb.Afts_NextHopKey{Index: 1, NextHop: &aftpb.Afts_NextHop{}}
+	nhg := &aftpb.Afts_NextHopGroupKey{
+		Id: 1,
+		NextHopGroup: &aftpb.Afts_NextHopGroup{
+			NextHop: []*aftpb.Afts_NextHopGroup_NextHopKey{{
+				Index:   1,
+				NextHop: &aftpb.Afts_NextHopGroup_NextHop{Weight: &wpb.UintValue{Value: 1}},
+			}},
+		},
+	}
+	ip4 := &aftpb.Afts_Ipv4EntryKey{
+		Prefix:    "192.0.2.1/32",
+		Ipv4Entry: &aftpb.Afts_Ipv4Entry{NextHopGroup: &wpb.UintValue{Value: 1}},
+	}
+	ip6 := &aftpb.Afts_Ipv6EntryKey{
+		Prefix:    "2001:db8::1/128",
+		Ipv6Entry: &aftpb.Afts_Ipv6Entry{NextHopGroup: &wpb.UintValue{Value: 1}},
+	}
+	mpls := &aftpb.Afts_LabelEntryKey{
+		Label:      &aftpb.Afts_LabelEntryKey_LabelUint64{LabelUint64: 100},
+		LabelEntry: &aftpb.Afts_LabelEntry{NextHopGroup: &wpb.UintValue{Value: 1}},
+	}
+	crossIP4 := &aftpb.Afts_Ipv4EntryKey{
+		Prefix: "192.0.2.2/32",
+		Ipv4Entry: &aftpb.Afts_Ipv4Entry{
+			NextHopGroup:                &wpb.UintValue{Value: 1},
+			NextHopGroupNetworkInstance: &wpb.StringValue{Value: "DEFAULT"},
+		},
+	}
+
+	// Exercise every Add/Delete method and cross-NI Flush whilst SetPostChangeHook
+	// toggles concurrently between a live callback and nil.
+	for i := 0; i < 20; i++ {
+		if ok, _, err := defRIB.AddNextHop(nh, false); err != nil || !ok {
+			t.Fatalf("AddNextHop: got ok=%v, err=%v, want ok=true, err=nil", ok, err)
+		}
+		if ok, _, err := defRIB.AddNextHopGroup(nhg, false); err != nil || !ok {
+			t.Fatalf("AddNextHopGroup: got ok=%v, err=%v, want ok=true, err=nil", ok, err)
+		}
+		if ok, _, err := defRIB.AddIPv4(ip4, false); err != nil || !ok {
+			t.Fatalf("AddIPv4: got ok=%v, err=%v, want ok=true, err=nil", ok, err)
+		}
+		if ok, _, err := defRIB.AddIPv6(ip6, false); err != nil || !ok {
+			t.Fatalf("AddIPv6: got ok=%v, err=%v, want ok=true, err=nil", ok, err)
+		}
+		if ok, _, err := defRIB.AddMPLS(mpls, false); err != nil || !ok {
+			t.Fatalf("AddMPLS: got ok=%v, err=%v, want ok=true, err=nil", ok, err)
+		}
+		if ok, _, err := defRIB.DeleteIPv4(ip4); err != nil || !ok {
+			t.Fatalf("DeleteIPv4: got ok=%v, err=%v, want ok=true, err=nil", ok, err)
+		}
+		if ok, _, err := defRIB.DeleteIPv6(ip6); err != nil || !ok {
+			t.Fatalf("DeleteIPv6: got ok=%v, err=%v, want ok=true, err=nil", ok, err)
+		}
+		if ok, _, err := defRIB.DeleteMPLS(mpls); err != nil || !ok {
+			t.Fatalf("DeleteMPLS: got ok=%v, err=%v, want ok=true, err=nil", ok, err)
+		}
+		if ok, _, err := defRIB.DeleteNextHopGroup(nhg); err != nil || !ok {
+			t.Fatalf("DeleteNextHopGroup: got ok=%v, err=%v, want ok=true, err=nil", ok, err)
+		}
+		if ok, _, err := defRIB.DeleteNextHop(nh); err != nil || !ok {
+			t.Fatalf("DeleteNextHop: got ok=%v, err=%v, want ok=true, err=nil", ok, err)
+		}
+
+		if ok, _, err := defRIB.AddNextHop(nh, false); err != nil || !ok {
+			t.Fatalf("AddNextHop (flush): got ok=%v, err=%v, want ok=true, err=nil", ok, err)
+		}
+		if ok, _, err := defRIB.AddNextHopGroup(nhg, false); err != nil || !ok {
+			t.Fatalf("AddNextHopGroup (flush): got ok=%v, err=%v, want ok=true, err=nil", ok, err)
+		}
+		if ok, _, err := vrfRIB.AddIPv4(crossIP4, false); err != nil || !ok {
+			t.Fatalf("AddIPv4 (flush): got ok=%v, err=%v, want ok=true, err=nil", ok, err)
+		}
+		if err := r.Flush([]string{"VRF-1", "DEFAULT"}); err != nil {
+			t.Fatalf("Flush: got unexpected error: %v", err)
+		}
+	}
+}
+
 func TestCanResolve(t *testing.T) {
 	tests := []struct {
 		desc             string
@@ -5783,5 +6036,27 @@ func TestRIBContents(t *testing.T) {
 			}
 		})
 	}
+}
 
+func TestRIBContentsErrorReleasesLock(t *testing.T) {
+	niR := &RIBHolder{name: "default"}
+	r := &RIB{
+		niRIB: map[string]*RIBHolder{
+			"default": niR,
+		},
+	}
+
+	if _, err := r.RIBContents(); err == nil {
+		t.Fatal("(*RIB).RIBContents(): got nil error for nil underlying RIB, want error")
+	}
+
+	if !niR.mu.TryLock() {
+		t.Fatal("(*RIB).RIBContents(): RIBHolder.mu remained locked after error")
+	}
+	niR.mu.Unlock()
+
+	if !r.nrMu.TryLock() {
+		t.Fatal("(*RIB).RIBContents(): RIB.nrMu remained locked after error")
+	}
+	r.nrMu.Unlock()
 }

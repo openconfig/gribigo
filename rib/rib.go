@@ -111,11 +111,14 @@ type RIBHolderCheckFunc func(constants.OpType, string, *aft.RIB) (bool, error)
 
 // RIB is a struct that stores a representation of a RIB for a network device.
 type RIB struct {
-	// nrMu protects the niRIB map.
+	// nrMu protects the niRIB map and postChangeHook.
 	nrMu sync.RWMutex
 	// niRIB is a map of OpenConfig AFTs that are used to represent the RIBs of a network element.
 	// The key of the map is the name of the network instance to which the RIBs belong.
 	niRIB map[string]*RIBHolder
+	// postChangeHook is the hook assigned to all existing and subsequently added
+	// network instance RIBs via SetPostChangeHook.
+	postChangeHook RIBHookFn
 
 	// defaultName is the name assigned to the default network instance.
 	defaultName string
@@ -144,7 +147,7 @@ type RIB struct {
 
 	// resolvedEntryHook is a function that is called for all entries that
 	// can be fully resolved in the RIB. In the current implementation it
-	// is called only for IPv4 entries.
+	// is called for IPv4, IPv6, and MPLS entries.
 	resolvedEntryHook ResolvedEntryFn
 }
 
@@ -153,9 +156,9 @@ type RIBHolder struct {
 	// name is the name that is used for this network instance by the system.
 	name string
 
-	// mu protects the aft.RIB datastructure. This is a coarse lock, but is
-	// the simplest implementation -- we can create a more fine-grained lock
-	// if performance requires it.
+	// mu protects the aft.RIB datastructure and postChangeHook. This is a coarse
+	// lock, but is the simplest implementation -- we can create a more
+	// fine-grained lock if performance requires it.
 	mu sync.RWMutex
 	// r is the RIB within the network instance as the OpenConfig AFT model.
 	r *aft.RIB
@@ -336,9 +339,12 @@ type pendingEntry struct {
 	op *spb.AFTOperation
 }
 
-// SetPostChangeHook assigns the supplied hook to all network instance RIBs within
-// the RIB structure.
+// SetPostChangeHook assigns the supplied hook to all existing and subsequently
+// added network instance RIBs within the RIB structure.
 func (r *RIB) SetPostChangeHook(fn RIBHookFn) {
+	r.nrMu.Lock()
+	defer r.nrMu.Unlock()
+	r.postChangeHook = fn
 	for _, nir := range r.niRIB {
 		nir.mu.Lock()
 		nir.postChangeHook = fn
@@ -378,7 +384,9 @@ func (r *RIB) AddNetworkInstance(name string) error {
 		rhOpt = append(rhOpt, DisableForwardReferences())
 	}
 
-	r.niRIB[name] = NewRIBHolder(name, rhOpt...)
+	rh := NewRIBHolder(name, rhOpt...)
+	rh.postChangeHook = r.postChangeHook
+	r.niRIB[name] = rh
 	return nil
 }
 
@@ -734,33 +742,54 @@ func (r *RIB) copyRIBs() (map[string]*aft.RIB, error) {
 
 	rib := map[string]*aft.RIB{}
 	for name, niR := range r.niRIB {
-		niR.mu.RLock()
-		// this is likely expensive on very large RIBs, but with today's implementation
-		// it seems acceptable, since we then allow the caller not to have to figure out
-		// any locking since they have their own RIB to work on.
-		dupRIB, err := ygot.DeepCopy(niR.r)
+		dupRIB, err := niR.copyRIB()
 		if err != nil {
 			return nil, fmt.Errorf("cannot copy RIB for NI %s, %v", name, err)
 		}
-		rib[name] = dupRIB.(*aft.RIB)
-		niR.mu.RUnlock()
+		rib[name] = dupRIB
 	}
 	return rib, nil
+}
+
+// copyRIB returns a deep copy of the RIBHolder's underlying AFT RIB whilst
+// holding its read lock. It returns an error if the copy fails.
+func (r *RIBHolder) copyRIB() (*aft.RIB, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	// this is likely expensive on very large RIBs, but with today's implementation
+	// it seems acceptable, since we then allow the caller not to have to figure out
+	// any locking since they have their own RIB to work on.
+	dupRIB, err := ygot.DeepCopy(r.r)
+	if err != nil {
+		return nil, err
+	}
+	return dupRIB.(*aft.RIB), nil
 }
 
 // refdRIB returns the RIB for the specified ref -- which may be the current RIB
 // if ref is empty, otherwise it is a different RIB on the server. It returns an
 // error if it does not exist.
 func (r *RIB) refdRIB(ni *RIBHolder, ref string) (*RIBHolder, error) {
-	referencingRIB := ni
-	if ref != "" {
-		rr, ok := r.NetworkInstanceRIB(ref)
-		if !ok {
-			return nil, status.Newf(codes.InvalidArgument, "invalid network-instance %s specified in entry", ref).Err()
-		}
-		referencingRIB = rr
+	if ref == "" {
+		return ni, nil
 	}
-	return referencingRIB, nil
+	r.nrMu.RLock()
+	defer r.nrMu.RUnlock()
+	return r.refdRIBLocked(ni, ref)
+}
+
+// refdRIBLocked returns the RIB for the specified ref, or ni if ref is empty.
+// The caller must hold r.nrMu for reading or writing. It returns an error if
+// the referenced network instance does not exist.
+func (r *RIB) refdRIBLocked(ni *RIBHolder, ref string) (*RIBHolder, error) {
+	if ref == "" {
+		return ni, nil
+	}
+	rr, ok := r.niRIB[ref]
+	if !ok {
+		return nil, status.Newf(codes.InvalidArgument, "invalid network-instance %s specified in entry", ref).Err()
+	}
+	return rr, nil
 }
 
 // DeleteEntry removes the entry specified by op from the network instance ni.
@@ -1160,6 +1189,14 @@ func NewRIBHolder(name string, opts ...ribHolderOpt) *RIBHolder {
 	return r
 }
 
+// getPostChangeHook returns the post-change hook registered on the RIBHolder.
+// Callers must not hold r.mu for writing.
+func (r *RIBHolder) getPostChangeHook() RIBHookFn {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.postChangeHook
+}
+
 // IsValid determines whether the specified RIBHolder is valid to be
 // programmed.
 func (r *RIBHolder) IsValid() bool {
@@ -1295,9 +1332,9 @@ func (r *RIBHolder) AddIPv4(e *aftpb.Afts_Ipv4EntryKey, explicitReplace bool) (b
 	// We expect that there is just a single entry here since we are
 	// being called based on a single entry, but we loop since we don't
 	// know the key.
-	if r.postChangeHook != nil {
+	if fn := r.getPostChangeHook(); fn != nil {
 		for _, ip4 := range nr.Afts.Ipv4Entry {
-			r.postChangeHook(constants.Add, unixTS(), r.name, ip4)
+			fn(constants.Add, unixTS(), r.name, ip4)
 		}
 	}
 
@@ -1370,8 +1407,8 @@ func (r *RIBHolder) DeleteIPv4(e *aftpb.Afts_Ipv4EntryKey) (bool, *aft.Afts_Ipv4
 
 	r.doDeleteIPv4(e.GetPrefix())
 
-	if r.postChangeHook != nil {
-		r.postChangeHook(constants.Delete, unixTS(), r.name, de)
+	if fn := r.getPostChangeHook(); fn != nil {
+		fn(constants.Delete, unixTS(), r.name, de)
 	}
 
 	return true, de, nil
@@ -1450,9 +1487,9 @@ func (r *RIBHolder) AddIPv6(e *aftpb.Afts_Ipv6EntryKey, explicitReplace bool) (b
 		return false, nil, err
 	}
 
-	if r.postChangeHook != nil {
+	if fn := r.getPostChangeHook(); fn != nil {
 		for _, ip4 := range nr.Afts.Ipv6Entry {
-			r.postChangeHook(constants.Add, unixTS(), r.name, ip4)
+			fn(constants.Add, unixTS(), r.name, ip4)
 		}
 	}
 
@@ -1517,8 +1554,8 @@ func (r *RIBHolder) DeleteIPv6(e *aftpb.Afts_Ipv6EntryKey) (bool, *aft.Afts_Ipv6
 
 	r.doDeleteIPv6(e.GetPrefix())
 
-	if r.postChangeHook != nil {
-		r.postChangeHook(constants.Delete, unixTS(), r.name, de)
+	if fn := r.getPostChangeHook(); fn != nil {
+		fn(constants.Delete, unixTS(), r.name, de)
 	}
 
 	return true, de, nil
@@ -1611,9 +1648,9 @@ func (r *RIBHolder) AddMPLS(e *aftpb.Afts_LabelEntryKey, explicitReplace bool) (
 	// We expect that there is just a single entry here since we are
 	// being called based on a single entry, but we loop since we don't
 	// know the key.
-	if r.postChangeHook != nil {
+	if fn := r.getPostChangeHook(); fn != nil {
 		for _, mpls := range nr.Afts.LabelEntry {
-			r.postChangeHook(constants.Add, unixTS(), r.name, mpls)
+			fn(constants.Add, unixTS(), r.name, mpls)
 		}
 	}
 
@@ -1698,8 +1735,8 @@ func (r *RIBHolder) DeleteMPLS(e *aftpb.Afts_LabelEntryKey) (bool, *aft.Afts_Lab
 
 	r.doDeleteMPLS(lbl)
 
-	if r.postChangeHook != nil {
-		r.postChangeHook(constants.Delete, unixTS(), r.name, de)
+	if fn := r.getPostChangeHook(); fn != nil {
+		fn(constants.Delete, unixTS(), r.name, de)
 	}
 
 	return true, de, nil
@@ -1772,8 +1809,8 @@ func (r *RIBHolder) DeleteNextHopGroup(e *aftpb.Afts_NextHopGroupKey) (bool, *af
 
 	r.doDeleteNHG(e.GetId())
 
-	if r.postChangeHook != nil {
-		r.postChangeHook(constants.Delete, unixTS(), r.name, de)
+	if fn := r.getPostChangeHook(); fn != nil {
+		fn(constants.Delete, unixTS(), r.name, de)
 	}
 
 	return true, de, nil
@@ -1842,8 +1879,8 @@ func (r *RIBHolder) DeleteNextHop(e *aftpb.Afts_NextHopKey) (bool, *aft.Afts_Nex
 	}
 	r.doDeleteNH(e.GetIndex())
 
-	if r.postChangeHook != nil {
-		r.postChangeHook(constants.Delete, unixTS(), r.name, de)
+	if fn := r.getPostChangeHook(); fn != nil {
+		fn(constants.Delete, unixTS(), r.name, de)
 	}
 
 	return true, de, nil
@@ -1937,9 +1974,9 @@ func (r *RIBHolder) AddNextHopGroup(e *aftpb.Afts_NextHopGroupKey, explicitRepla
 		return false, nil, err
 	}
 
-	if r.postChangeHook != nil {
+	if fn := r.getPostChangeHook(); fn != nil {
 		for _, nhg := range nr.Afts.NextHopGroup {
-			r.postChangeHook(constants.Add, unixTS(), r.name, nhg)
+			fn(constants.Add, unixTS(), r.name, nhg)
 		}
 	}
 
@@ -2050,9 +2087,9 @@ func (r *RIBHolder) AddNextHop(e *aftpb.Afts_NextHopKey, explicitReplace bool) (
 		return false, nil, err
 	}
 
-	if r.postChangeHook != nil {
+	if fn := r.getPostChangeHook(); fn != nil {
 		for _, nh := range nr.Afts.NextHop {
-			r.postChangeHook(constants.Add, unixTS(), r.name, nh)
+			fn(constants.Add, unixTS(), r.name, nh)
 		}
 	}
 
@@ -2435,10 +2472,15 @@ func (f *FlushErr) Error() string {
 //
 // Flush handles updating the reference counts within the RIB.
 func (r *RIB) Flush(networkInstances []string) error {
+	// Acquire nrMu before any niR.mu to match the lock order used by
+	// SetPostChangeHook and copyRIBs.
+	r.nrMu.RLock()
+	defer r.nrMu.RUnlock()
+
 	errs := []error{}
 
 	for _, netInst := range networkInstances {
-		niR, ok := r.NetworkInstanceRIB(netInst)
+		niR, ok := r.niRIB[netInst]
 		if !ok {
 			log.Errorf("cannot find network instance RIB for %s", netInst)
 		}
@@ -2450,7 +2492,7 @@ func (r *RIB) Flush(networkInstances []string) error {
 		defer niR.mu.Unlock()
 
 		for p, entry := range niR.r.Afts.Ipv4Entry {
-			referencedRIB, err := r.refdRIB(niR, entry.GetNextHopGroupNetworkInstance())
+			referencedRIB, err := r.refdRIBLocked(niR, entry.GetNextHopGroupNetworkInstance())
 			switch {
 			case err != nil:
 				log.Errorf("cannot find network instance RIB %s during Flush for IPv4 prefix %s", entry.GetNextHopGroupNetworkInstance(), p)
@@ -2463,7 +2505,7 @@ func (r *RIB) Flush(networkInstances []string) error {
 		}
 
 		for p, entry := range niR.r.Afts.Ipv6Entry {
-			referencedRIB, err := r.refdRIB(niR, entry.GetNextHopGroupNetworkInstance())
+			referencedRIB, err := r.refdRIBLocked(niR, entry.GetNextHopGroupNetworkInstance())
 			switch {
 			case err != nil:
 				log.Errorf("cannot find network instance RIB %s during Flush for IPv6 prefix %s", entry.GetNextHopGroupNetworkInstance(), p)
@@ -2476,7 +2518,7 @@ func (r *RIB) Flush(networkInstances []string) error {
 		}
 
 		for label, entry := range niR.r.Afts.LabelEntry {
-			referencedRIB, err := r.refdRIB(niR, entry.GetNextHopGroupNetworkInstance())
+			referencedRIB, err := r.refdRIBLocked(niR, entry.GetNextHopGroupNetworkInstance())
 			switch {
 			case err != nil:
 				log.Errorf("cannot find network instance RIB %s during Flush for MPLS label %d", entry.GetNextHopGroupNetworkInstance(), label)

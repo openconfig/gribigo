@@ -18,10 +18,14 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"sync"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
+	"github.com/openconfig/gribigo/constants"
+	"github.com/openconfig/gribigo/rib"
+	"github.com/openconfig/ygot/ygot"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/prototext"
@@ -30,7 +34,6 @@ import (
 
 	aftpb "github.com/openconfig/gribi/v1/proto/gribi_aft"
 	spb "github.com/openconfig/gribi/v1/proto/service"
-	"github.com/openconfig/gribigo/rib"
 	wpb "github.com/openconfig/ygot/proto/ywrapper"
 )
 
@@ -503,9 +506,26 @@ func TestIsNewMaster(t *testing.T) {
 		inCand:     &spb.Uint128{High: 4242, Low: 4242},
 		wantMaster: true,
 	}, {
+		desc:       "new master - higher high, lower low",
+		inCand:     &spb.Uint128{High: 2, Low: 1},
+		inExist:    &spb.Uint128{High: 1, Low: 5},
+		wantMaster: true,
+	}, {
 		desc:    "not master",
 		inCand:  &spb.Uint128{High: 1, Low: 1},
 		inExist: &spb.Uint128{High: 44, Low: 42},
+	}, {
+		desc:    "not master - lower high, higher low",
+		inCand:  &spb.Uint128{High: 0, Low: 5},
+		inExist: &spb.Uint128{High: 1, Low: 1},
+	}, {
+		desc:    "not master - lower high, equal low",
+		inCand:  &spb.Uint128{High: 1, Low: 5},
+		inExist: &spb.Uint128{High: 2, Low: 5},
+	}, {
+		desc:    "not master - equal high, lower low",
+		inCand:  &spb.Uint128{High: 4, Low: 2},
+		inExist: &spb.Uint128{High: 4, Low: 3},
 	}}
 
 	for _, tt := range tests {
@@ -677,6 +697,54 @@ func TestRunElection(t *testing.T) {
 				t.Errorf("did not get expected master ID, got: %s, want: %s", got, want)
 			}
 		})
+	}
+}
+
+func TestRunElectionConcurrent(t *testing.T) {
+	const numClients = 16
+	s := &Server{
+		cs: map[string]*clientState{},
+	}
+	for i := 0; i < numClients; i++ {
+		s.cs[fmt.Sprintf("c%d", i)] = &clientState{
+			params: &clientParams{ExpectElecID: true},
+		}
+	}
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < numClients; i++ {
+		cid := fmt.Sprintf("c%d", i)
+		elecID := &spb.Uint128{High: 1, Low: uint64(i + 1)}
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			if _, err := s.runElection(cid, elecID); err != nil {
+				t.Errorf("runElection(%s, %v): got unexpected error: %v", cid, elecID, err)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			e := s.getElection()
+			if e.ID != nil {
+				if want := fmt.Sprintf("c%d", e.ID.Low-1); e.master != want {
+					t.Errorf("getElection(): inconsistent master for ID %v, got: %s, want: %s", e.ID, e.master, want)
+				}
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	got := s.getElection()
+	wantID := &spb.Uint128{High: 1, Low: numClients}
+	if diff := cmp.Diff(got.ID, wantID, protocmp.Transform()); diff != "" {
+		t.Errorf("getElection(): did not get expected winning ID, diff(-got,+want):\n%s", diff)
+	}
+	if wantMaster := fmt.Sprintf("c%d", numClients-1); got.master != wantMaster {
+		t.Errorf("getElection(): did not get expected winning master, got: %s, want: %s", got.master, wantMaster)
 	}
 }
 
@@ -2676,5 +2744,35 @@ func TestFlush(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestNewWithPostChangeRIBHookAndVRFs(t *testing.T) {
+	var got []string
+	hook := func(_ constants.OpType, _ int64, ni string, _ ygot.ValidatedGoStruct) {
+		got = append(got, ni)
+	}
+
+	s, err := New(WithPostChangeRIBHook(hook), WithVRFs([]string{"VRF-1", "VRF-2"}))
+	if err != nil {
+		t.Fatalf("New(...): got unexpected error: %v", err)
+	}
+
+	want := []string{DefaultNetworkInstanceName, "VRF-1", "VRF-2"}
+	for i, ni := range want {
+		niR, ok := s.masterRIB.NetworkInstanceRIB(ni)
+		if !ok {
+			t.Fatalf("NetworkInstanceRIB(%s): network instance not found", ni)
+		}
+		if _, _, err := niR.AddNextHop(&aftpb.Afts_NextHopKey{
+			Index:   uint64(i + 1),
+			NextHop: &aftpb.Afts_NextHop{},
+		}, false); err != nil {
+			t.Fatalf("AddNextHop(%s): got unexpected error: %v", ni, err)
+		}
+	}
+
+	if diff := cmp.Diff(got, want); diff != "" {
+		t.Fatalf("WithPostChangeRIBHook: did not get expected network instances, diff(-got,+want):\n%s", diff)
 	}
 }

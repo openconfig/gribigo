@@ -701,50 +701,151 @@ func TestRunElection(t *testing.T) {
 }
 
 func TestRunElectionConcurrent(t *testing.T) {
-	const numClients = 16
-	s := &Server{
-		cs: map[string]*clientState{},
+	type candidate struct {
+		id     string
+		elecID *spb.Uint128
 	}
-	for i := 0; i < numClients; i++ {
-		s.cs[fmt.Sprintf("c%d", i)] = &clientState{
-			params: &clientParams{ExpectElecID: true},
-		}
+	type elecKey struct {
+		high uint64
+		low  uint64
 	}
 
-	start := make(chan struct{})
-	var wg sync.WaitGroup
-	for i := 0; i < numClients; i++ {
-		cid := fmt.Sprintf("c%d", i)
-		elecID := &spb.Uint128{High: 1, Low: uint64(i + 1)}
-		wg.Add(2)
-		go func() {
-			defer wg.Done()
-			<-start
-			if _, err := s.runElection(cid, elecID); err != nil {
-				t.Errorf("runElection(%s, %v): got unexpected error: %v", cid, elecID, err)
+	tests := []struct {
+		desc         string
+		inInitID     *spb.Uint128
+		inInitMaster string
+		inCandidates []candidate
+		wantID       *spb.Uint128
+		wantMasters  map[string]bool
+	}{{
+		desc: "ascending low with equal high",
+		inCandidates: func() []candidate {
+			var cs []candidate
+			for i := 0; i < 16; i++ {
+				cs = append(cs, candidate{
+					id:     fmt.Sprintf("c%d", i),
+					elecID: &spb.Uint128{High: 1, Low: uint64(i + 1)},
+				})
 			}
-		}()
-		go func() {
-			defer wg.Done()
-			<-start
-			e := s.getElection()
-			if e.ID != nil {
-				if want := fmt.Sprintf("c%d", e.ID.Low-1); e.master != want {
-					t.Errorf("getElection(): inconsistent master for ID %v, got: %s, want: %s", e.ID, e.master, want)
+			return cs
+		}(),
+		wantID:      &spb.Uint128{High: 1, Low: 16},
+		wantMasters: map[string]bool{"c15": true},
+	}, {
+		desc:         "mixed high and low replaces existing lower master",
+		inInitID:     &spb.Uint128{High: 1, Low: 500},
+		inInitMaster: "existing",
+		inCandidates: []candidate{
+			{id: "c0", elecID: &spb.Uint128{High: 0, Low: 10000}},
+			{id: "c1", elecID: &spb.Uint128{High: 1, Low: 9999}},
+			{id: "c2", elecID: &spb.Uint128{High: 2, Low: 5000}},
+			{id: "c3", elecID: &spb.Uint128{High: 3, Low: 1}},
+			{id: "c4", elecID: &spb.Uint128{High: 2, Low: 9999}},
+			{id: "c5", elecID: &spb.Uint128{High: 0, Low: 50000}},
+			{id: "c6", elecID: &spb.Uint128{High: 1, Low: 1}},
+			{id: "c7", elecID: &spb.Uint128{High: 2, Low: 1}},
+		},
+		wantID:      &spb.Uint128{High: 3, Low: 1},
+		wantMasters: map[string]bool{"c3": true},
+	}, {
+		desc:         "existing higher master is retained",
+		inInitID:     &spb.Uint128{High: 5, Low: 1},
+		inInitMaster: "existing",
+		inCandidates: func() []candidate {
+			var cs []candidate
+			for i := 0; i < 16; i++ {
+				cs = append(cs, candidate{
+					id:     fmt.Sprintf("c%d", i),
+					elecID: &spb.Uint128{High: 4, Low: uint64(100 + i)},
+				})
+			}
+			return cs
+		}(),
+		wantID:      &spb.Uint128{High: 5, Low: 1},
+		wantMasters: map[string]bool{"existing": true},
+	}, {
+		desc: "tied highest election ID",
+		inCandidates: []candidate{
+			{id: "c0", elecID: &spb.Uint128{High: 1, Low: 99}},
+			{id: "c1", elecID: &spb.Uint128{High: 1, Low: 100}},
+			{id: "c2", elecID: &spb.Uint128{High: 2, Low: 10}},
+			{id: "c3", elecID: &spb.Uint128{High: 2, Low: 10}},
+			{id: "c4", elecID: &spb.Uint128{High: 2, Low: 10}},
+			{id: "c5", elecID: &spb.Uint128{High: 2, Low: 10}},
+			{id: "c6", elecID: &spb.Uint128{High: 0, Low: 500}},
+			{id: "c7", elecID: &spb.Uint128{High: 2, Low: 9}},
+		},
+		wantID:      &spb.Uint128{High: 2, Low: 10},
+		wantMasters: map[string]bool{"c2": true, "c3": true, "c4": true, "c5": true},
+	}}
+
+	for _, tt := range tests {
+		t.Run(tt.desc, func(t *testing.T) {
+			s := &Server{
+				cs:        map[string]*clientState{},
+				curElecID: tt.inInitID,
+				curMaster: tt.inInitMaster,
+			}
+
+			// Map each valid election ID to the client IDs allowed to hold it
+			// so concurrent readers can detect torn (ID, master) pairs.
+			allowed := map[elecKey]map[string]bool{}
+			addAllowed := func(id *spb.Uint128, master string) {
+				k := elecKey{high: id.GetHigh(), low: id.GetLow()}
+				if allowed[k] == nil {
+					allowed[k] = map[string]bool{}
 				}
+				allowed[k][master] = true
 			}
-		}()
-	}
-	close(start)
-	wg.Wait()
+			if tt.inInitID != nil {
+				addAllowed(tt.inInitID, tt.inInitMaster)
+			}
+			for _, c := range tt.inCandidates {
+				s.cs[c.id] = &clientState{
+					params: &clientParams{ExpectElecID: true},
+				}
+				addAllowed(c.elecID, c.id)
+			}
 
-	got := s.getElection()
-	wantID := &spb.Uint128{High: 1, Low: numClients}
-	if diff := cmp.Diff(got.ID, wantID, protocmp.Transform()); diff != "" {
-		t.Errorf("getElection(): did not get expected winning ID, diff(-got,+want):\n%s", diff)
-	}
-	if wantMaster := fmt.Sprintf("c%d", numClients-1); got.master != wantMaster {
-		t.Errorf("getElection(): did not get expected winning master, got: %s, want: %s", got.master, wantMaster)
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			for _, c := range tt.inCandidates {
+				wg.Add(2)
+				go func() {
+					defer wg.Done()
+					<-start
+					if _, err := s.runElection(c.id, c.elecID); err != nil {
+						t.Errorf("runElection(%s, %v): got unexpected error: %v", c.id, c.elecID, err)
+					}
+				}()
+				go func() {
+					defer wg.Done()
+					<-start
+					e := s.getElection()
+					switch {
+					case e.ID == nil && tt.inInitID != nil:
+						t.Errorf("getElection(): got nil ID when initial ID was %v", tt.inInitID)
+					case e.ID == nil && e.master != "":
+						t.Errorf("getElection(): got nil ID with non-empty master %q", e.master)
+					case e.ID != nil:
+						k := elecKey{high: e.ID.GetHigh(), low: e.ID.GetLow()}
+						if !allowed[k][e.master] {
+							t.Errorf("getElection(): inconsistent master for ID %v, got: %q, want one of: %v", e.ID, e.master, allowed[k])
+						}
+					}
+				}()
+			}
+			close(start)
+			wg.Wait()
+
+			got := s.getElection()
+			if diff := cmp.Diff(got.ID, tt.wantID, protocmp.Transform()); diff != "" {
+				t.Errorf("getElection(): did not get expected winning ID, diff(-got,+want):\n%s", diff)
+			}
+			if !tt.wantMasters[got.master] {
+				t.Errorf("getElection(): did not get expected winning master, got: %q, want one of: %v", got.master, tt.wantMasters)
+			}
+		})
 	}
 }
 
@@ -2747,32 +2848,93 @@ func TestFlush(t *testing.T) {
 	}
 }
 
-func TestNewWithPostChangeRIBHookAndVRFs(t *testing.T) {
-	var got []string
-	hook := func(_ constants.OpType, _ int64, ni string, _ ygot.ValidatedGoStruct) {
-		got = append(got, ni)
-	}
+func TestNew(t *testing.T) {
+	tests := []struct {
+		desc        string
+		inOpts      func(rib.RIBHookFn) []ServerOpt
+		inWriteNIs  []string
+		wantHookNIs []string
+		wantErr     bool
+	}{{
+		desc:       "no options",
+		inWriteNIs: []string{DefaultNetworkInstanceName},
+	}, {
+		desc: "default network instance only with hook",
+		inOpts: func(hook rib.RIBHookFn) []ServerOpt {
+			return []ServerOpt{WithPostChangeRIBHook(hook)}
+		},
+		inWriteNIs:  []string{DefaultNetworkInstanceName},
+		wantHookNIs: []string{DefaultNetworkInstanceName},
+	}, {
+		desc: "hook before WithVRFs",
+		inOpts: func(hook rib.RIBHookFn) []ServerOpt {
+			return []ServerOpt{WithPostChangeRIBHook(hook), WithVRFs([]string{"VRF-1", "VRF-2"})}
+		},
+		inWriteNIs:  []string{DefaultNetworkInstanceName, "VRF-1", "VRF-2"},
+		wantHookNIs: []string{DefaultNetworkInstanceName, "VRF-1", "VRF-2"},
+	}, {
+		desc: "WithVRFs before hook",
+		inOpts: func(hook rib.RIBHookFn) []ServerOpt {
+			return []ServerOpt{WithVRFs([]string{"VRF-1", "VRF-2"}), WithPostChangeRIBHook(hook)}
+		},
+		inWriteNIs:  []string{DefaultNetworkInstanceName, "VRF-1", "VRF-2"},
+		wantHookNIs: []string{DefaultNetworkInstanceName, "VRF-1", "VRF-2"},
+	}, {
+		desc: "VRFs without hook",
+		inOpts: func(rib.RIBHookFn) []ServerOpt {
+			return []ServerOpt{WithVRFs([]string{"VRF-1"})}
+		},
+		inWriteNIs: []string{DefaultNetworkInstanceName, "VRF-1"},
+	}, {
+		desc: "duplicate VRF in WithVRFs",
+		inOpts: func(rib.RIBHookFn) []ServerOpt {
+			return []ServerOpt{WithVRFs([]string{"VRF-1", "VRF-1"})}
+		},
+		wantErr: true,
+	}, {
+		desc: "default network instance in WithVRFs",
+		inOpts: func(rib.RIBHookFn) []ServerOpt {
+			return []ServerOpt{WithVRFs([]string{DefaultNetworkInstanceName})}
+		},
+		wantErr: true,
+	}}
 
-	s, err := New(WithPostChangeRIBHook(hook), WithVRFs([]string{"VRF-1", "VRF-2"}))
-	if err != nil {
-		t.Fatalf("New(...): got unexpected error: %v", err)
-	}
+	for _, tt := range tests {
+		t.Run(tt.desc, func(t *testing.T) {
+			var got []string
+			hook := func(_ constants.OpType, _ int64, ni string, _ ygot.ValidatedGoStruct) {
+				got = append(got, ni)
+			}
 
-	want := []string{DefaultNetworkInstanceName, "VRF-1", "VRF-2"}
-	for i, ni := range want {
-		niR, ok := s.masterRIB.NetworkInstanceRIB(ni)
-		if !ok {
-			t.Fatalf("NetworkInstanceRIB(%s): network instance not found", ni)
-		}
-		if _, _, err := niR.AddNextHop(&aftpb.Afts_NextHopKey{
-			Index:   uint64(i + 1),
-			NextHop: &aftpb.Afts_NextHop{},
-		}, false); err != nil {
-			t.Fatalf("AddNextHop(%s): got unexpected error: %v", ni, err)
-		}
-	}
+			var opts []ServerOpt
+			if tt.inOpts != nil {
+				opts = tt.inOpts(hook)
+			}
 
-	if diff := cmp.Diff(got, want); diff != "" {
-		t.Fatalf("WithPostChangeRIBHook: did not get expected network instances, diff(-got,+want):\n%s", diff)
+			s, err := New(opts...)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("New(...): did not get expected error, got: %v, wantErr? %v", err, tt.wantErr)
+			}
+			if tt.wantErr {
+				return
+			}
+
+			for i, ni := range tt.inWriteNIs {
+				niR, ok := s.masterRIB.NetworkInstanceRIB(ni)
+				if !ok {
+					t.Fatalf("NetworkInstanceRIB(%s): network instance not found", ni)
+				}
+				if _, _, err := niR.AddNextHop(&aftpb.Afts_NextHopKey{
+					Index:   uint64(i + 1),
+					NextHop: &aftpb.Afts_NextHop{},
+				}, false); err != nil {
+					t.Fatalf("AddNextHop(%s): got unexpected error: %v", ni, err)
+				}
+			}
+
+			if diff := cmp.Diff(got, tt.wantHookNIs); diff != "" {
+				t.Fatalf("New(...): did not get expected hook network instances, diff(-got,+want):\n%s", diff)
+			}
+		})
 	}
 }

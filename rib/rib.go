@@ -19,6 +19,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"net/netip"
 	"reflect"
 	"sort"
 	"sync"
@@ -36,9 +37,11 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/prototext"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 
 	gpb "github.com/openconfig/gnmi/proto/gnmi"
 	aftpb "github.com/openconfig/gribi/v1/proto/gribi_aft"
+	enumpb "github.com/openconfig/gribi/v1/proto/gribi_aft/enums"
 	spb "github.com/openconfig/gribi/v1/proto/service"
 	wpb "github.com/openconfig/ygot/proto/ywrapper"
 )
@@ -1198,9 +1201,113 @@ func (r *RIBHolder) GetNextHopGroup(id uint64) (*aft.Afts_NextHopGroup, bool) {
 	return n, true
 }
 
+// validateProtoEnums verifies that every populated protobuf enum field in m
+// holds a defined enum value before protomap.PathsFromProto inspects its enum
+// value descriptor options.
+func validateProtoEnums(m protoreflect.Message) error {
+	if !m.IsValid() {
+		return nil
+	}
+	var err error
+	m.Range(func(fd protoreflect.FieldDescriptor, v protoreflect.Value) bool {
+		switch fd.Kind() {
+		case protoreflect.EnumKind:
+			if fd.IsList() {
+				l := v.List()
+				for i := 0; i < l.Len(); i++ {
+					num := l.Get(i).Enum()
+					if fd.Enum().Values().ByNumber(num) == nil {
+						err = fmt.Errorf("unknown enum value %d for field %s", num, fd.FullName())
+						return false
+					}
+				}
+			} else if fd.Enum().Values().ByNumber(v.Enum()) == nil {
+				err = fmt.Errorf("unknown enum value %d for field %s", v.Enum(), fd.FullName())
+				return false
+			}
+		case protoreflect.MessageKind:
+			if fd.IsList() {
+				l := v.List()
+				for i := 0; i < l.Len(); i++ {
+					elem := l.Get(i).Message()
+					if !elem.IsValid() {
+						continue
+					}
+					if err = validateProtoEnums(elem); err != nil {
+						return false
+					}
+				}
+			} else if !fd.IsMap() {
+				elem := v.Message()
+				if elem.IsValid() {
+					if err = validateProtoEnums(elem); err != nil {
+						return false
+					}
+				}
+			}
+		}
+		return true
+	})
+	return err
+}
+
+// validateIPInIPAddr checks that an optional ip_in_ip address wrapper, when
+// present, matches the address family required by encapsulate_header.
+func validateIPInIPAddr(v *wpb.StringValue, field string, wantV6 bool) error {
+	if v == nil {
+		return nil
+	}
+	addr, err := netip.ParseAddr(v.GetValue())
+	if err != nil {
+		return fmt.Errorf("invalid ip_in_ip %s %q: %v", field, v.GetValue(), err)
+	}
+	if wantV6 && !addr.Is6() {
+		return fmt.Errorf("ip_in_ip %s %q must be an IPv6 address when encapsulate_header is IPV6", field, v.GetValue())
+	}
+	if !wantV6 && !addr.Is4() {
+		return fmt.Errorf("ip_in_ip %s %q must be an IPv4 address when encapsulate_header is IPV4", field, v.GetValue())
+	}
+	return nil
+}
+
+// validateNextHop checks NextHop field combinations that are not enforced by
+// the YANG schema alone.
+func validateNextHop(nh *aftpb.Afts_NextHop) error {
+	if nh == nil {
+		return nil
+	}
+	if ipip := nh.GetIpInIp(); ipip != nil {
+		switch nh.GetEncapsulateHeader() {
+		case enumpb.OpenconfigAftTypesEncapsulationHeaderType_OPENCONFIGAFTTYPESENCAPSULATIONHEADERTYPE_UNSET:
+			return errors.New("ip_in_ip cannot be specified without an encapsulate_header")
+		case enumpb.OpenconfigAftTypesEncapsulationHeaderType_OPENCONFIGAFTTYPESENCAPSULATIONHEADERTYPE_IPV4:
+			if err := validateIPInIPAddr(ipip.GetSrcIp(), "src_ip", false); err != nil {
+				return err
+			}
+			if err := validateIPInIPAddr(ipip.GetDstIp(), "dst_ip", false); err != nil {
+				return err
+			}
+		case enumpb.OpenconfigAftTypesEncapsulationHeaderType_OPENCONFIGAFTTYPESENCAPSULATIONHEADERTYPE_IPV6:
+			if err := validateIPInIPAddr(ipip.GetSrcIp(), "src_ip", true); err != nil {
+				return err
+			}
+			if err := validateIPInIPAddr(ipip.GetDstIp(), "dst_ip", true); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("ip_in_ip requires an IPv4 or IPv6 encapsulate_header, got %s", nh.GetEncapsulateHeader())
+		}
+	}
+	return nil
+}
+
 // candidateRIB takes the input set of Afts and returns them as a aft.RIB pointer
 // that can be merged into an existing RIB.
 func candidateRIB(a *aftpb.Afts) (*aft.RIB, error) {
+	if err := validateProtoEnums(a.ProtoReflect()); err != nil {
+		return nil, err
+	}
+
 	paths, err := protomap.PathsFromProto(a)
 	if err != nil {
 		return nil, err
@@ -1215,7 +1322,7 @@ func candidateRIB(a *aftpb.Afts) (*aft.RIB, error) {
 			if yps, err := ygot.PathToString(p); err == nil {
 				ps = yps
 			}
-			return nil, fmt.Errorf("cannot convert field %s to scalar, %v", ps, sv)
+			return nil, fmt.Errorf("cannot convert field %s to scalar, %v", ps, err)
 		}
 		// Use the global aftSchema to avoid needing to unmarshal again.
 		if err := ytypes.SetNode(aftSchema, nr, p, sv, &ytypes.InitMissingElements{}); err != nil {
@@ -1229,6 +1336,12 @@ func candidateRIB(a *aftpb.Afts) (*aft.RIB, error) {
 		Log:               false,
 	}); err != nil {
 		return nil, fmt.Errorf("invalid entry provided, %v", err)
+	}
+
+	for _, nhk := range a.GetNextHop() {
+		if err := validateNextHop(nhk.GetNextHop()); err != nil {
+			return nil, err
+		}
 	}
 
 	return nr, nil

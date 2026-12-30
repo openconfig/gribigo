@@ -794,6 +794,402 @@ func TestAdd(t *testing.T) {
 	}
 }
 
+func TestNextHopEncapValidation(t *testing.T) {
+	tests := []struct {
+		desc    string
+		inNH    *aftpb.Afts_NextHopKey
+		wantErr string
+		wantNH  *aft.Afts_NextHop
+	}{{
+		desc: "valid ip_in_ip with IPv4 encapsulate_header",
+		inNH: &aftpb.Afts_NextHopKey{
+			Index: 1,
+			NextHop: &aftpb.Afts_NextHop{
+				EncapsulateHeader: enumpb.OpenconfigAftTypesEncapsulationHeaderType_OPENCONFIGAFTTYPESENCAPSULATIONHEADERTYPE_IPV4,
+				IpAddress:         &wpb.StringValue{Value: "10.0.0.1"},
+				IpInIp: &aftpb.Afts_NextHop_IpInIp{
+					SrcIp: &wpb.StringValue{Value: "172.16.0.1"},
+					DstIp: &wpb.StringValue{Value: "192.168.1.1"},
+				},
+			},
+		},
+		wantNH: &aft.Afts_NextHop{
+			Index:             ygot.Uint64(1),
+			EncapsulateHeader: aft.AftTypes_EncapsulationHeaderType_IPV4,
+			IpAddress:         ygot.String("10.0.0.1"),
+			IpInIp: &aft.Afts_NextHop_IpInIp{
+				SrcIp: ygot.String("172.16.0.1"),
+				DstIp: ygot.String("192.168.1.1"),
+			},
+		},
+	}, {
+		desc: "valid ip_in_ip with IPv6 encapsulate_header",
+		inNH: &aftpb.Afts_NextHopKey{
+			Index: 2,
+			NextHop: &aftpb.Afts_NextHop{
+				EncapsulateHeader: enumpb.OpenconfigAftTypesEncapsulationHeaderType_OPENCONFIGAFTTYPESENCAPSULATIONHEADERTYPE_IPV6,
+				IpAddress:         &wpb.StringValue{Value: "2001:db8::1"},
+				IpInIp: &aftpb.Afts_NextHop_IpInIp{
+					SrcIp: &wpb.StringValue{Value: "2001:db8:1::1"},
+					DstIp: &wpb.StringValue{Value: "2001:db8:2::1"},
+				},
+			},
+		},
+		wantNH: &aft.Afts_NextHop{
+			Index:             ygot.Uint64(2),
+			EncapsulateHeader: aft.AftTypes_EncapsulationHeaderType_IPV6,
+			IpAddress:         ygot.String("2001:db8::1"),
+			IpInIp: &aft.Afts_NextHop_IpInIp{
+				SrcIp: ygot.String("2001:db8:1::1"),
+				DstIp: ygot.String("2001:db8:2::1"),
+			},
+		},
+	}, {
+		desc: "valid ip_in_ip with only dst_ip and IPv4 encapsulate_header",
+		inNH: &aftpb.Afts_NextHopKey{
+			Index: 3,
+			NextHop: &aftpb.Afts_NextHop{
+				EncapsulateHeader: enumpb.OpenconfigAftTypesEncapsulationHeaderType_OPENCONFIGAFTTYPESENCAPSULATIONHEADERTYPE_IPV4,
+				IpInIp: &aftpb.Afts_NextHop_IpInIp{
+					DstIp: &wpb.StringValue{Value: "192.168.1.1"},
+				},
+			},
+		},
+		wantNH: &aft.Afts_NextHop{
+			Index:             ygot.Uint64(3),
+			EncapsulateHeader: aft.AftTypes_EncapsulationHeaderType_IPV4,
+			IpInIp: &aft.Afts_NextHop_IpInIp{
+				DstIp: ygot.String("192.168.1.1"),
+			},
+		},
+	}, {
+		desc: "valid decapsulate_header IPv4",
+		inNH: &aftpb.Afts_NextHopKey{
+			Index: 5,
+			NextHop: &aftpb.Afts_NextHop{
+				DecapsulateHeader: enumpb.OpenconfigAftTypesEncapsulationHeaderType_OPENCONFIGAFTTYPESENCAPSULATIONHEADERTYPE_IPV4,
+			},
+		},
+		wantNH: &aft.Afts_NextHop{
+			Index:             ygot.Uint64(5),
+			DecapsulateHeader: aft.AftTypes_EncapsulationHeaderType_IPV4,
+		},
+	}, {
+		desc: "valid decapsulate_header IPv6",
+		inNH: &aftpb.Afts_NextHopKey{
+			Index: 6,
+			NextHop: &aftpb.Afts_NextHop{
+				DecapsulateHeader: enumpb.OpenconfigAftTypesEncapsulationHeaderType_OPENCONFIGAFTTYPESENCAPSULATIONHEADERTYPE_IPV6,
+			},
+		},
+		wantNH: &aft.Afts_NextHop{
+			Index:             ygot.Uint64(6),
+			DecapsulateHeader: aft.AftTypes_EncapsulationHeaderType_IPV6,
+		},
+	}, {
+		desc: "valid decapsulate_header MPLS",
+		inNH: &aftpb.Afts_NextHopKey{
+			Index: 7,
+			NextHop: &aftpb.Afts_NextHop{
+				DecapsulateHeader: enumpb.OpenconfigAftTypesEncapsulationHeaderType_OPENCONFIGAFTTYPESENCAPSULATIONHEADERTYPE_MPLS,
+			},
+		},
+		wantNH: &aft.Afts_NextHop{
+			Index:             ygot.Uint64(7),
+			DecapsulateHeader: aft.AftTypes_EncapsulationHeaderType_MPLS,
+		},
+	}, {
+		desc: "valid encapsulate_header without ip_in_ip",
+		inNH: &aftpb.Afts_NextHopKey{
+			Index: 8,
+			NextHop: &aftpb.Afts_NextHop{
+				EncapsulateHeader: enumpb.OpenconfigAftTypesEncapsulationHeaderType_OPENCONFIGAFTTYPESENCAPSULATIONHEADERTYPE_IPV4,
+				IpAddress:         &wpb.StringValue{Value: "10.0.0.1"},
+			},
+		},
+		wantNH: &aft.Afts_NextHop{
+			Index:             ygot.Uint64(8),
+			EncapsulateHeader: aft.AftTypes_EncapsulationHeaderType_IPV4,
+			IpAddress:         ygot.String("10.0.0.1"),
+		},
+	}, {
+		desc: "valid encap_header list entry with Type enum",
+		inNH: &aftpb.Afts_NextHopKey{
+			Index: 9,
+			NextHop: &aftpb.Afts_NextHop{
+				EncapHeader: []*aftpb.Afts_NextHop_EncapHeaderKey{{
+					Index: 1,
+					EncapHeader: &aftpb.Afts_NextHop_EncapHeader{
+						Type: enumpb.OpenconfigAftTypesEncapsulationHeaderType_OPENCONFIGAFTTYPESENCAPSULATIONHEADERTYPE_MPLS,
+					},
+				}},
+			},
+		},
+		wantNH: &aft.Afts_NextHop{
+			Index: ygot.Uint64(9),
+			EncapHeader: map[uint8]*aft.Afts_NextHop_EncapHeader{
+				1: {
+					Index: ygot.Uint8(1),
+					Type:  aft.AftTypes_EncapsulationHeaderType_MPLS,
+				},
+			},
+		},
+	}, {
+		desc: "invalid ip_in_ip without encapsulate_header",
+		inNH: &aftpb.Afts_NextHopKey{
+			Index: 10,
+			NextHop: &aftpb.Afts_NextHop{
+				IpAddress: &wpb.StringValue{Value: "10.0.0.1"},
+				IpInIp: &aftpb.Afts_NextHop_IpInIp{
+					SrcIp: &wpb.StringValue{Value: "172.16.0.1"},
+					DstIp: &wpb.StringValue{Value: "192.168.1.1"},
+				},
+			},
+		},
+		wantErr: "ip_in_ip cannot be specified without an encapsulate_header",
+	}, {
+		desc: "invalid ip_in_ip with explicit UNSET encapsulate_header",
+		inNH: &aftpb.Afts_NextHopKey{
+			Index: 11,
+			NextHop: &aftpb.Afts_NextHop{
+				EncapsulateHeader: enumpb.OpenconfigAftTypesEncapsulationHeaderType_OPENCONFIGAFTTYPESENCAPSULATIONHEADERTYPE_UNSET,
+				IpInIp: &aftpb.Afts_NextHop_IpInIp{
+					SrcIp: &wpb.StringValue{Value: "172.16.0.1"},
+					DstIp: &wpb.StringValue{Value: "192.168.1.1"},
+				},
+			},
+		},
+		wantErr: "ip_in_ip cannot be specified without an encapsulate_header",
+	}, {
+		desc: "invalid empty ip_in_ip without encapsulate_header",
+		inNH: &aftpb.Afts_NextHopKey{
+			Index: 12,
+			NextHop: &aftpb.Afts_NextHop{
+				IpInIp: &aftpb.Afts_NextHop_IpInIp{},
+			},
+		},
+		wantErr: "ip_in_ip cannot be specified without an encapsulate_header",
+	}, {
+		desc: "invalid ip_in_ip with non-IP encapsulate_header GRE",
+		inNH: &aftpb.Afts_NextHopKey{
+			Index: 13,
+			NextHop: &aftpb.Afts_NextHop{
+				EncapsulateHeader: enumpb.OpenconfigAftTypesEncapsulationHeaderType_OPENCONFIGAFTTYPESENCAPSULATIONHEADERTYPE_GRE,
+				IpInIp: &aftpb.Afts_NextHop_IpInIp{
+					SrcIp: &wpb.StringValue{Value: "172.16.0.1"},
+					DstIp: &wpb.StringValue{Value: "192.168.1.1"},
+				},
+			},
+		},
+		wantErr: "ip_in_ip requires an IPv4 or IPv6 encapsulate_header",
+	}, {
+		desc: "invalid ip_in_ip with non-IP encapsulate_header MPLS",
+		inNH: &aftpb.Afts_NextHopKey{
+			Index: 14,
+			NextHop: &aftpb.Afts_NextHop{
+				EncapsulateHeader: enumpb.OpenconfigAftTypesEncapsulationHeaderType_OPENCONFIGAFTTYPESENCAPSULATIONHEADERTYPE_MPLS,
+				IpInIp: &aftpb.Afts_NextHop_IpInIp{
+					SrcIp: &wpb.StringValue{Value: "172.16.0.1"},
+					DstIp: &wpb.StringValue{Value: "192.168.1.1"},
+				},
+			},
+		},
+		wantErr: "ip_in_ip requires an IPv4 or IPv6 encapsulate_header",
+	}, {
+		desc: "invalid ip_in_ip IPv6 src_ip with IPv4 encapsulate_header",
+		inNH: &aftpb.Afts_NextHopKey{
+			Index: 15,
+			NextHop: &aftpb.Afts_NextHop{
+				EncapsulateHeader: enumpb.OpenconfigAftTypesEncapsulationHeaderType_OPENCONFIGAFTTYPESENCAPSULATIONHEADERTYPE_IPV4,
+				IpInIp: &aftpb.Afts_NextHop_IpInIp{
+					SrcIp: &wpb.StringValue{Value: "2001:db8::1"},
+					DstIp: &wpb.StringValue{Value: "192.168.1.1"},
+				},
+			},
+		},
+		wantErr: "must be an IPv4 address when encapsulate_header is IPV4",
+	}, {
+		desc: "invalid ip_in_ip IPv4 dst_ip with IPv6 encapsulate_header",
+		inNH: &aftpb.Afts_NextHopKey{
+			Index: 16,
+			NextHop: &aftpb.Afts_NextHop{
+				EncapsulateHeader: enumpb.OpenconfigAftTypesEncapsulationHeaderType_OPENCONFIGAFTTYPESENCAPSULATIONHEADERTYPE_IPV6,
+				IpInIp: &aftpb.Afts_NextHop_IpInIp{
+					SrcIp: &wpb.StringValue{Value: "2001:db8::1"},
+					DstIp: &wpb.StringValue{Value: "192.168.1.1"},
+				},
+			},
+		},
+		wantErr: "must be an IPv6 address when encapsulate_header is IPV6",
+	}, {
+		desc: "invalid unknown encapsulate_header enum value",
+		inNH: &aftpb.Afts_NextHopKey{
+			Index: 17,
+			NextHop: &aftpb.Afts_NextHop{
+				EncapsulateHeader: enumpb.OpenconfigAftTypesEncapsulationHeaderType(999),
+			},
+		},
+		wantErr: "unknown enum value 999",
+	}, {
+		desc: "invalid unknown decapsulate_header enum value",
+		inNH: &aftpb.Afts_NextHopKey{
+			Index: 18,
+			NextHop: &aftpb.Afts_NextHop{
+				DecapsulateHeader: enumpb.OpenconfigAftTypesEncapsulationHeaderType(999),
+			},
+		},
+		wantErr: "unknown enum value 999",
+	}, {
+		desc: "invalid unknown encap_header type enum value",
+		inNH: &aftpb.Afts_NextHopKey{
+			Index: 19,
+			NextHop: &aftpb.Afts_NextHop{
+				EncapHeader: []*aftpb.Afts_NextHop_EncapHeaderKey{{
+					Index: 1,
+					EncapHeader: &aftpb.Afts_NextHop_EncapHeader{
+						Type: enumpb.OpenconfigAftTypesEncapsulationHeaderType(999),
+					},
+				}},
+			},
+		},
+		wantErr: "unknown enum value 999",
+	}, {
+		desc: "invalid unknown pushed MPLS label enum value",
+		inNH: &aftpb.Afts_NextHopKey{
+			Index: 20,
+			NextHop: &aftpb.Afts_NextHop{
+				PushedMplsLabelStack: []*aftpb.Afts_NextHop_PushedMplsLabelStackUnion{{
+					PushedMplsLabelStackOpenconfigmplstypesmplslabelenum: enumpb.OpenconfigMplsTypesMplsLabelEnum(999),
+				}},
+			},
+		},
+		wantErr: "unknown enum value 999",
+	}}
+
+	for _, tt := range tests {
+		t.Run(tt.desc, func(t *testing.T) {
+			r := New("default")
+			oks, fails, err := r.AddEntry("default", &spb.AFTOperation{
+				Id:              tt.inNH.GetIndex(),
+				NetworkInstance: "default",
+				Op:              spb.AFTOperation_ADD,
+				Entry: &spb.AFTOperation_NextHop{
+					NextHop: tt.inNH,
+				},
+			})
+			if err != nil {
+				t.Fatalf("AddEntry(...): got unexpected fatal error: %v", err)
+			}
+
+			if tt.wantErr != "" {
+				if len(oks) != 0 {
+					t.Fatalf("AddEntry(...): got %d succeeded operations, want 0", len(oks))
+				}
+				if len(fails) != 1 {
+					t.Fatalf("AddEntry(...): got %d failed operations, want 1", len(fails))
+				}
+				if diff := errdiff.Substring(errors.New(fails[0].Error), tt.wantErr); diff != "" {
+					t.Fatalf("AddEntry(...): did not get expected error: %s", diff)
+				}
+				return
+			}
+
+			if len(fails) != 0 {
+				t.Fatalf("AddEntry(...): got unexpected failed operations: %+v", fails)
+			}
+			if len(oks) != 1 {
+				t.Fatalf("AddEntry(...): got %d succeeded operations, want 1", len(oks))
+			}
+
+			niR, ok := r.NetworkInstanceRIB("default")
+			if !ok {
+				t.Fatalf("NetworkInstanceRIB(default): not found")
+			}
+			gotNH, ok := niR.GetNextHop(tt.inNH.GetIndex())
+			if !ok {
+				t.Fatalf("GetNextHop(%d): not found", tt.inNH.GetIndex())
+			}
+			if diff := cmp.Diff(gotNH, tt.wantNH); diff != "" {
+				t.Errorf("GetNextHop(%d): did not get expected NextHop, diff(-got,+want):\n%s", tt.inNH.GetIndex(), diff)
+			}
+
+			gotProto, err := ConcreteNextHopProto(gotNH)
+			if err != nil {
+				t.Fatalf("ConcreteNextHopProto(%d): got unexpected error: %v", tt.inNH.GetIndex(), err)
+			}
+			if diff := cmp.Diff(gotProto, tt.inNH, protocmp.Transform()); diff != "" {
+				t.Errorf("ConcreteNextHopProto(%d): round-trip diff(-got,+want):\n%s", tt.inNH.GetIndex(), diff)
+			}
+		})
+	}
+}
+
+func TestIPDecapsulateHeaderValidation(t *testing.T) {
+	t.Run("valid IPv4 decapsulate_header", func(t *testing.T) {
+		r := NewRIBHolder("default")
+		ok, _, err := r.AddIPv4(&aftpb.Afts_Ipv4EntryKey{
+			Prefix: "10.0.0.0/24",
+			Ipv4Entry: &aftpb.Afts_Ipv4Entry{
+				DecapsulateHeader: enumpb.OpenconfigAftTypesEncapsulationHeaderType_OPENCONFIGAFTTYPESENCAPSULATIONHEADERTYPE_IPV4,
+				NextHopGroup:      &wpb.UintValue{Value: 1},
+			},
+		}, false)
+		if err != nil || !ok {
+			t.Fatalf("AddIPv4(...): got ok=%v, err=%v, want ok=true, err=nil", ok, err)
+		}
+		got := r.r.Afts.Ipv4Entry["10.0.0.0/24"].GetDecapsulateHeader()
+		if got != aft.AftTypes_EncapsulationHeaderType_IPV4 {
+			t.Fatalf("Ipv4Entry.GetDecapsulateHeader(): got %v, want %v", got, aft.AftTypes_EncapsulationHeaderType_IPV4)
+		}
+	})
+
+	t.Run("valid IPv6 decapsulate_header", func(t *testing.T) {
+		r := NewRIBHolder("default")
+		ok, _, err := r.AddIPv6(&aftpb.Afts_Ipv6EntryKey{
+			Prefix: "2001:db8::/32",
+			Ipv6Entry: &aftpb.Afts_Ipv6Entry{
+				DecapsulateHeader: enumpb.OpenconfigAftTypesEncapsulationHeaderType_OPENCONFIGAFTTYPESENCAPSULATIONHEADERTYPE_IPV6,
+				NextHopGroup:      &wpb.UintValue{Value: 1},
+			},
+		}, false)
+		if err != nil || !ok {
+			t.Fatalf("AddIPv6(...): got ok=%v, err=%v, want ok=true, err=nil", ok, err)
+		}
+		got := r.r.Afts.Ipv6Entry["2001:db8::/32"].GetDecapsulateHeader()
+		if got != aft.AftTypes_EncapsulationHeaderType_IPV6 {
+			t.Fatalf("Ipv6Entry.GetDecapsulateHeader(): got %v, want %v", got, aft.AftTypes_EncapsulationHeaderType_IPV6)
+		}
+	})
+
+	t.Run("invalid unknown IPv4 decapsulate_header enum", func(t *testing.T) {
+		r := NewRIBHolder("default")
+		_, _, err := r.AddIPv4(&aftpb.Afts_Ipv4EntryKey{
+			Prefix: "10.0.0.0/24",
+			Ipv4Entry: &aftpb.Afts_Ipv4Entry{
+				DecapsulateHeader: enumpb.OpenconfigAftTypesEncapsulationHeaderType(999),
+				NextHopGroup:      &wpb.UintValue{Value: 1},
+			},
+		}, false)
+		if diff := errdiff.Substring(err, "unknown enum value 999"); diff != "" {
+			t.Fatalf("AddIPv4(...): did not get expected error: %s", diff)
+		}
+	})
+
+	t.Run("invalid unknown IPv6 decapsulate_header enum", func(t *testing.T) {
+		r := NewRIBHolder("default")
+		_, _, err := r.AddIPv6(&aftpb.Afts_Ipv6EntryKey{
+			Prefix: "2001:db8::/32",
+			Ipv6Entry: &aftpb.Afts_Ipv6Entry{
+				DecapsulateHeader: enumpb.OpenconfigAftTypesEncapsulationHeaderType(999),
+				NextHopGroup:      &wpb.UintValue{Value: 1},
+			},
+		}, false)
+		if diff := errdiff.Substring(err, "unknown enum value 999"); diff != "" {
+			t.Fatalf("AddIPv6(...): did not get expected error: %s", diff)
+		}
+	})
+}
+
 func TestIndividualDeleteEntryFunctions(t *testing.T) {
 	type ipv4entry struct {
 		prefix   string
